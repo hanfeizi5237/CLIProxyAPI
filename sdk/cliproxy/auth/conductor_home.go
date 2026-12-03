@@ -28,6 +28,7 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -1207,6 +1208,12 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 			return nil, &Error{Code: "auth_not_found", Message: "pinned auth is unavailable in the current retry round", HTTPStatus: http.StatusServiceUnavailable}
 		}
 	}
+	if opts.SourceFormat == translator.FormatOpenAIDecisions {
+		capabilities, ok := client.(interface{ SupportsCopilotDecisions() bool })
+		if !ok || !capabilities.SupportsCopilotDecisions() {
+			return nil, &Error{Code: "unsupported_endpoint", Message: "Home does not support Copilot Decisions scheduling. Update CLIProxyAPIHome.", HTTPStatus: http.StatusBadGateway}
+		}
+	}
 	pending, errBegin := registry.BeginDispatch()
 	if errBegin != nil {
 		return nil, &Error{Code: "home_unavailable", Message: "home execution registry unavailable", Retryable: true, HTTPStatus: http.StatusServiceUnavailable}
@@ -1296,7 +1303,7 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 		traceID = coreusage.TraceIDFromContext(ctx)
 	}
 	ctx = home.WithSchedulerContext(ctx, home.SchedulerContext{
-		Stream: opts.Stream, RequestID: requestID, TraceID: traceID,
+		EntryProtocol: opts.SourceFormat.String(), Stream: opts.Stream, RequestID: requestID, TraceID: traceID,
 		ExecutionSessionID: homeExecutionSessionIDFromMetadata(opts.Metadata),
 		RequestedModel:     stringMetadataValue(opts.Metadata, cliproxyexecutor.RequestedModelMetadataKey),
 	})
@@ -1474,6 +1481,13 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 		auth.CopilotCatalog = dispatch.CopilotCatalog.Restore(auth.ID, base, thinking.ParseSuffix(observedModel).ModelName, time.Now())
 		if auth.CopilotCatalog == nil {
 			auth.CopilotCatalog = copilot.UnavailableCatalog
+		}
+	}
+	if opts.SourceFormat == translator.FormatOpenAIDecisions {
+		info := dispatch.ModelInfo
+		if logicalProvider != copilot.Provider || info == nil || info.ID != canonicalModelKey(dispatch.Model) {
+			endScope()
+			return nil, &Error{Code: "unsupported_endpoint", Message: "Home did not return matching Copilot model information for Decisions. Update CLIProxyAPIHome.", HTTPStatus: http.StatusBadGateway}
 		}
 	}
 	executorKey := executorKeyFromAuth(&auth)
@@ -1660,13 +1674,20 @@ func (m *Manager) findAllAntigravityCreditsCandidateAuths(ctx context.Context, r
 		}
 		pinnedAuthID = attemptedID
 	}
+	var preferredAuthID string
 	affinity, _ := m.Selector().(*SessionAffinitySelector)
-	if affinity != nil && affinity.rebindOnNever {
-		if boundAuthID, present := affinity.peekRequestBinding([]string{"antigravity"}, selectionModel, opts); present {
-			if boundAuthID == "" || (pinnedAuthID != "" && pinnedAuthID != boundAuthID) {
-				return nil, nil
+	if affinity != nil {
+		if affinity.rebindNeverForModel(selectionModel) {
+			if boundAuthID, present := affinity.peekRequestBinding([]string{"antigravity"}, selectionModel, opts); present {
+				if boundAuthID == "" || (pinnedAuthID != "" && pinnedAuthID != boundAuthID) {
+					return nil, nil
+				}
+				pinnedAuthID = boundAuthID
 			}
-			pinnedAuthID = boundAuthID
+		} else if pinnedAuthID == "" {
+			if boundAuthID, present := affinity.peekRequestBinding([]string{"antigravity"}, selectionModel, opts); present && boundAuthID != "" {
+				preferredAuthID = boundAuthID
+			}
 		}
 	}
 	var candidates []creditsCandidateEntry
@@ -1683,7 +1704,7 @@ func (m *Manager) findAllAntigravityCreditsCandidateAuths(ctx context.Context, r
 		if pinnedAuthID != "" && auth.ID != pinnedAuthID {
 			continue
 		}
-		if !eligibility.allows(auth) {
+		if !eligibility.allows(auth, selectionModel) {
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
@@ -1743,7 +1764,20 @@ func (m *Manager) findAllAntigravityCreditsCandidateAuths(ctx context.Context, r
 	sort.Slice(unknown, func(i, j int) bool {
 		return unknown[i].auth.ID < unknown[j].auth.ID
 	})
-	return append(known, unknown...), nil
+	ordered := append(known, unknown...)
+	if preferredAuthID != "" {
+		for i := range ordered {
+			if ordered[i].auth.ID == preferredAuthID {
+				if i > 0 {
+					preferred := ordered[i]
+					copy(ordered[1:i+1], ordered[0:i])
+					ordered[0] = preferred
+				}
+				break
+			}
+		}
+	}
+	return ordered, nil
 }
 
 type creditsCandidateEntry struct {

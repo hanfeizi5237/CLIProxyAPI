@@ -85,7 +85,13 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	useCredits := cliproxyauth.AntigravityCreditsRequested(ctx) && antigravityCreditsRetryEnabled(e.cfg)
 
 	baseURL := resolveAntigravityRequestBaseURL(auth)
-	httpClient := newAntigravityHTTPClient(ctx, e.cfg, auth, 0)
+	httpClient, releaseTurn := newAntigravityTurnClient(ctx, e.cfg, auth)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			releaseTurn()
+		}
+	}()
 	httpClient = reporter.TrackHTTPClient(httpClient)
 	httpClient = withAntigravityUserProjectRedirectGuard(httpClient, auth)
 
@@ -98,13 +104,23 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	}
 	isKeepalive := isAntigravityPromptCacheKeepaliveDoc(doc) || isAntigravityPromptCacheKeepalivePayload(originalPayload)
 	replayScope := antigravityReasoningReplayScope{}
-	if !isAntigravityPublicCompaction(ctx) && !isKeepalive && !isContinuationReq && antigravityUsesReasoningReplayCache(selection.ID) {
-		var errReplay error
-		replayScope, _, errReplay = prepareAntigravityGeminiReasoningReplayPayloadDoc(ctx, selection.ID, req, opts, doc)
-		if errReplay != nil {
-			err = errReplay
-			return nil, err
+	if !isKeepalive && !isContinuationReq && antigravityUsesReasoningReplayCache(selection.ID) {
+		if isAntigravityPublicCompaction(ctx) {
+			if _, errReplay := prepareAntigravityGeminiCompactionReasoningReplayPayloadDoc(ctx, selection.ID, req, opts, doc); errReplay != nil {
+				err = errReplay
+				return nil, err
+			}
+		} else {
+			var errReplay error
+			replayScope, _, errReplay = prepareAntigravityGeminiReasoningReplayPayloadDoc(ctx, selection.ID, req, opts, doc)
+			if errReplay != nil {
+				err = errReplay
+				return nil, err
+			}
 		}
+		// Scrub again after reasoning replay in case a cached replay entry restored a
+		// thoughtSignature whose ownership lease has expired or was never recorded.
+		scrubAntigravityThoughtSignaturesDoc(ctx, doc, auth, selection.ID, opts, req)
 	}
 	ensureAntigravityGeminiBoundaryUserContentDoc(selection.ID, doc)
 	var replayRequestPayload []byte
@@ -314,7 +330,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	out := make(chan cliproxyexecutor.StreamChunk)
 	headersReady := make(chan http.Header, 1)
 	stopDeliverySupport := usage.SupportStreamDelivery(ctx)
+	handedOff = true
 	go func(initialResp *http.Response, initialAttempt int) {
+		defer releaseTurn()
 		resp := initialResp
 		attempt := initialAttempt
 		activeHeaders := initialResp.Header.Clone()
@@ -730,7 +748,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				// Filter usage metadata for normal requests so only the terminal chunk retains
 				// client-visible usage statistics; 270s prompt-cache keepalives require early
 				// usageMetadata unmodified so the client can cancel immediately.
-				if !isKeepalive {
+				if !isKeepalive && (e.cfg == nil || !e.cfg.Antigravity.PreserveStreamUsageMetadata) {
 					p = helps.JSONPayload(helps.FilterSSEUsageMetadata(append([]byte("data: "), p...)))
 				}
 				if len(p) == 0 {
@@ -815,7 +833,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				if isKeepalive {
 					return emitTranslatedPayload(p)
 				}
-				shells, action, finishReason := zeroOutputGuard.Observe(p)
+				shells, action, finishReason := zeroOutputGuard.ObserveWithEarlyUsage(p, e.cfg != nil && e.cfg.Antigravity.PreserveStreamUsageMetadata)
 				switch action {
 				case helps.GeminiZeroOutputContinue:
 					return true
@@ -1244,7 +1262,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				default:
 					for _, shell := range shells {
 						shellFiltered := shell
-						if !isKeepalive {
+						if !isKeepalive && (e.cfg == nil || !e.cfg.Antigravity.PreserveStreamUsageMetadata) {
 							shellFiltered = helps.JSONPayload(helps.FilterSSEUsageMetadata(append([]byte("data: "), shell...)))
 						}
 						if len(shellFiltered) == 0 {
@@ -1308,6 +1326,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 
 func (e *AntigravityExecutor) executeCompactionStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
+	replaySessionKey := antigravityReasoningReplayClientSessionKey(ctx, req, opts)
 	payload := helps.ResponsesCompactionSourcePayload(req, opts)
 	summaryPayload := helps.PrepareAntigravityPublicCompactionSummaryPayload(payload, baseModel)
 
@@ -1323,7 +1342,7 @@ func (e *AntigravityExecutor) executeCompactionStream(ctx context.Context, auth 
 	summaryOpts.SourceFormat = sdktranslator.FormatOpenAIResponse
 	summaryOpts.ResponseFormat = sdktranslator.FormatOpenAIResponse
 
-	summaryResp, errSummary := e.Execute(context.WithValue(ctx, antigravityPublicCompactionKey{}, true), auth, summaryReq, summaryOpts)
+	summaryResp, errSummary := e.Execute(withAntigravityPublicCompaction(ctx, replaySessionKey), auth, summaryReq, summaryOpts)
 	if errSummary != nil {
 		return nil, errSummary
 	}
