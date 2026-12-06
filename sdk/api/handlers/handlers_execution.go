@@ -2,15 +2,15 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -58,11 +58,9 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
 	var routeDecision modelRouteDecision
-	if entryProtocol == sdktranslator.FormatOpenAIDecisions.String() {
-		// Resolve the public model on each Copilot account, including in Home mode.
-		routeDecision.Provider = copilot.Provider
-	} else if !h.isHomeLocalExecutorModel(modelName) {
-		routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, false, execOptions)
+	decisions := entryProtocol == sdktranslator.FormatOpenAIDecisions.String()
+	if !decisions && !h.isHomeLocalExecutorModel(modelName) {
+		routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, false, alt, execOptions)
 	}
 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {
@@ -71,11 +69,18 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	if routeDecision.ExecutorPluginID != "" {
 		return h.executeWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+	var providers []string
+	var errMsg *interfaces.ErrorMessage
+	normalizedModel := modelName
+	if decisions {
+		providers, errMsg = h.decisionsModelProviders(modelName, execOptions.ForcedProvider)
+	} else {
+		providers, normalizedModel, errMsg = h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+		providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
-	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {
 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path
@@ -84,6 +89,8 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
+	selectedAuth := &requestSelectedAuthCapture{}
+	selectedAuth.install(reqMeta)
 	setReasoningEffortMetadata(reqMeta, entryProtocol, normalizedModel, rawJSON)
 	setServiceTierMetadata(reqMeta, rawJSON)
 	setGenerateMetadata(reqMeta, rawJSON)
@@ -111,6 +118,7 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 		Query:                       modelExecutionQuery(ctx, execOptions.Query),
 		RequestAfterAuthInterceptor: h.requestAfterAuthInterceptor(afterAuthCapture, lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
 		WebSocketResponseObserver:   h.webSocketResponseObserver(lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
+		CompactionHooks:             h.compactionHooks(lifecycle.requestID(), originalRequestedModel, execOptions.SkipInterceptorPluginID),
 		ProxyURL:                    execOptions.ProxyURL,
 	}
 	opts.Metadata = reqMeta
@@ -150,7 +158,10 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindExecution, lifecycle.requestID(), responseProtocol, normalizedModel, originalRequestedModel, executedOpts, rawResponseHeaders, responseHeaders, executedOpts.OriginalRequest, executedReq.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	return restoreClientVisibleModel(body, modelName), responseHeaders, nil
+	if !decisions && h.shouldRestoreClientVisibleModel(selectedAuth.currentAuthID()) {
+		body = restoreClientVisibleModel(body, modelName)
+	}
+	return body, responseHeaders, nil
 }
 
 // ExecuteCountWithAuthManager executes a non-streaming request via the core auth manager.
@@ -163,7 +174,7 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	originalRequestedModel := modelName
 	var routeDecision modelRouteDecision
 	if !h.isHomeLocalExecutorModel(modelName) {
-		routeDecision = h.applyModelRouter(ctx, handlerType, modelName, rawJSON, false, execOptions)
+		routeDecision = h.applyModelRouter(ctx, handlerType, modelName, rawJSON, false, alt, execOptions)
 	}
 	if routeDecision.ExecutorPluginID != "" {
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
@@ -181,6 +192,8 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
+	selectedAuth := &requestSelectedAuthCapture{}
+	selectedAuth.install(reqMeta)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	setServiceTierMetadata(reqMeta, rawJSON)
 	setGenerateMetadata(reqMeta, rawJSON)
@@ -207,6 +220,7 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 		Query:                       modelExecutionQuery(ctx, execOptions.Query),
 		RequestAfterAuthInterceptor: h.requestAfterAuthInterceptor(afterAuthCapture, lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
 		WebSocketResponseObserver:   h.webSocketResponseObserver(lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
+		CompactionHooks:             h.compactionHooks(lifecycle.requestID(), originalRequestedModel, execOptions.SkipInterceptorPluginID),
 		ProxyURL:                    execOptions.ProxyURL,
 	}
 	opts.Metadata = reqMeta
@@ -242,7 +256,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindCountTokens, lifecycle.requestID(), handlerType, normalizedModel, originalRequestedModel, executedOpts, rawResponseHeaders, responseHeaders, executedOpts.OriginalRequest, executedReq.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	return restoreClientVisibleModel(body, modelName), responseHeaders, nil
+	if h.shouldRestoreClientVisibleModel(selectedAuth.currentAuthID()) {
+		body = restoreClientVisibleModel(body, modelName)
+	}
+	return body, responseHeaders, nil
 }
 
 func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryProtocol, responseProtocol, modelName, originalRequestedModel string, rawJSON []byte, alt, executorPluginID string, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
@@ -258,6 +275,7 @@ func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryPro
 		ctx = grant.usageContext(ctx, originalRequestedModel)
 	}
 	execCtx, nestedTracker := withNestedExecutionTracker(coreusage.WithStream(ctx, false))
+	execCtx, measurementCollector := helps.WithPluginUsageMeasurementCollector(execCtx)
 	req, opts, lifecycle, interceptErr := h.preparePluginExecutorRequest(execCtx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, false, execOptions)
 	if interceptErr != nil {
 		lifecycle.completeError(execCtx, interceptErr)
@@ -297,10 +315,14 @@ func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryPro
 		lifecycle.completeError(execCtx, errMsg)
 		return nil, nil, errMsg
 	}
+	finalMeasurements := measurementCollector.Finalize()
 	if reporter != nil && !nestedTracker.hasNestedExecution() {
 		reporter.ApplyPluginExecutorAttribution(executorPluginID, attribution)
 		reporter.RecordFirstPacket()
 		detail := parsePluginExecutorResponseUsage(responseProtocol, resp.Payload)
+		if len(finalMeasurements) > 0 {
+			detail.Measurements = coreusage.MeasurementsPtr(helps.MergeUsageMeasurements(detail.MeasurementSlice(), finalMeasurements))
+		}
 		reporter.Publish(execCtx, detail)
 		reporter.EnsurePublished(execCtx)
 	}
@@ -309,7 +331,11 @@ func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryPro
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(execCtx, pluginapi.ResponseInterceptKindExecution, lifecycle.requestID(), responseProtocol, modelName, originalRequestedModel, opts, rawResponseHeaders, responseHeaders, opts.OriginalRequest, req.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	return restoreClientVisibleModel(body, modelName), responseHeaders, nil
+	selectedAuthID, _ := opts.Metadata[coreexecutor.SelectedAuthMetadataKey].(string)
+	if entryProtocol != sdktranslator.FormatOpenAIDecisions.String() && h.shouldRestoreClientVisibleModel(selectedAuthID) {
+		body = restoreClientVisibleModel(body, modelName)
+	}
+	return body, responseHeaders, nil
 }
 
 func (h *BaseAPIHandler) countWithPluginExecutor(ctx context.Context, handlerType, modelName, originalRequestedModel string, rawJSON []byte, alt, executorPluginID string, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
@@ -349,7 +375,11 @@ func (h *BaseAPIHandler) countWithPluginExecutor(ctx context.Context, handlerTyp
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindCountTokens, lifecycle.requestID(), handlerType, modelName, originalRequestedModel, opts, rawResponseHeaders, responseHeaders, opts.OriginalRequest, req.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	return restoreClientVisibleModel(body, modelName), responseHeaders, nil
+	selectedAuthID, _ := opts.Metadata[coreexecutor.SelectedAuthMetadataKey].(string)
+	if h.shouldRestoreClientVisibleModel(selectedAuthID) {
+		body = restoreClientVisibleModel(body, modelName)
+	}
+	return body, responseHeaders, nil
 }
 
 func (h *BaseAPIHandler) preparePluginExecutorRequest(ctx context.Context, entryProtocol, responseProtocol, modelName, originalRequestedModel string, rawJSON []byte, alt string, stream bool, execOptions modelExecutionOptions) (coreexecutor.Request, coreexecutor.Options, *requestLifecycleTracker, *interfaces.ErrorMessage) {
@@ -394,6 +424,7 @@ func (h *BaseAPIHandler) preparePluginExecutorRequest(ctx context.Context, entry
 		ProxyURL:                  execOptions.ProxyURL,
 	}
 	lifecycle := h.newRequestLifecycleTracker(ctx, entryProtocol, modelName, originalRequestedModel, stream, opts.Metadata, execOptions.SkipInterceptorPluginID)
+	opts.CompactionHooks = h.compactionHooks(lifecycle.requestID(), originalRequestedModel, execOptions.SkipInterceptorPluginID)
 	req, opts, interceptErr := h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
 	return req, opts, lifecycle, interceptErr
 }
@@ -543,6 +574,47 @@ func restoreClientVisibleModel(payload []byte, requestedModel string) []byte {
 		return patched
 	}
 	return restoreClientVisibleModelInJSON(payload, requestedModel)
+}
+
+type requestSelectedAuthCapture struct {
+	mu     sync.Mutex
+	authID string
+}
+
+func (c *requestSelectedAuthCapture) install(meta map[string]any) {
+	if c == nil || meta == nil {
+		return
+	}
+	previous, _ := meta[coreexecutor.SelectedAuthCallbackMetadataKey].(func(string))
+	meta[coreexecutor.SelectedAuthCallbackMetadataKey] = func(authID string) {
+		c.mu.Lock()
+		c.authID = strings.TrimSpace(authID)
+		c.mu.Unlock()
+		if previous != nil {
+			previous(authID)
+		}
+	}
+}
+
+func (c *requestSelectedAuthCapture) currentAuthID() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.authID
+}
+
+func (h *BaseAPIHandler) shouldRestoreClientVisibleModel(authID string) bool {
+	if h == nil || h.AuthManager == nil {
+		return false
+	}
+	authID = strings.TrimSpace(authID)
+	if authID == "" {
+		return false
+	}
+	auth, ok := h.AuthManager.GetByID(authID)
+	return ok && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")
 }
 
 func restoreClientVisibleModelInSSE(payload []byte, requestedModel string) ([]byte, bool) {
