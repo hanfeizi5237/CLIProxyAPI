@@ -16,6 +16,7 @@ import (
 )
 
 func (e *CodexExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	ctx = e.withCodexExtraUserAgents(ctx)
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
 	if e.codexRequestMode(auth) == "chat" {
 		if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
