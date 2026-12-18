@@ -1226,12 +1226,6 @@ type CodexKey struct {
 	// AlphaSearch allows this Codex API key to serve the Alpha Search endpoint.
 	AlphaSearch bool `yaml:"alpha-search,omitempty" json:"alpha-search,omitempty"`
 
-	// RequestMode controls which upstream protocol to use for this credential.
-	// Supported values: "responses" (default) and "chat".
-	// - responses: route to the upstream /responses API using Codex translations.
-	// - chat: route to the upstream /chat/completions API using OpenAI chat translations.
-	RequestMode string `yaml:"request-mode,omitempty" json:"request-mode,omitempty"`
-
 	// ProxyURL overrides the global proxy setting for this API key if provided.
 	ProxyURL string `yaml:"proxy-url" json:"proxy-url"`
 

@@ -32,10 +32,10 @@ func ResolveAPIKeyConfig[T APIKeyConfigEntry](entries []T, auth *Auth) *T {
 		return nil
 	}
 	attrKey := strings.TrimSpace(auth.Attributes[AttributeAPIKey])
-	attrBase := normalizeAPIKeyBaseURL(auth.Attributes["base_url"])
+	attrBase := strings.TrimSpace(auth.Attributes["base_url"])
 	matchesCredentials := func(entry T) bool {
 		cfgKey := strings.TrimSpace(entry.GetAPIKey())
-		cfgBase := normalizeAPIKeyBaseURL(entry.GetBaseURL())
+		cfgBase := strings.TrimSpace(entry.GetBaseURL())
 		if attrKey != "" && attrBase != "" {
 			return strings.EqualFold(cfgKey, attrKey) && strings.EqualFold(cfgBase, attrBase)
 		}
@@ -59,9 +59,6 @@ func ResolveAPIKeyConfig[T APIKeyConfigEntry](entries []T, auth *Auth) *T {
 		}
 	}
 	if attrKey != "" {
-		if attrBase != "" && configEntryForAuthIndex(auth, entries) == nil {
-			return nil
-		}
 		for i := range entries {
 			if strings.EqualFold(strings.TrimSpace(entries[i].GetAPIKey()), attrKey) {
 				return &entries[i]
@@ -69,10 +66,6 @@ func ResolveAPIKeyConfig[T APIKeyConfigEntry](entries []T, auth *Auth) *T {
 		}
 	}
 	return nil
-}
-
-func normalizeAPIKeyBaseURL(raw string) string {
-	return strings.TrimSuffix(strings.TrimSpace(raw), "/")
 }
 
 // ResolveCatalogAPIKeyConfig selects the model catalog for an API key. A

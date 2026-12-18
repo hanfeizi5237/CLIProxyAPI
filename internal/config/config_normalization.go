@@ -423,7 +423,6 @@ func DefaultCredentialBaseURL(provider string) string {
 func (e *CodexKey) NormalizeProviderFields(provider string) {
 	e.Prefix = normalizeModelPrefix(e.Prefix)
 	e.BaseURL = strings.TrimSpace(e.BaseURL)
-	e.RequestMode = NormalizeCodexRequestMode(e.RequestMode)
 	e.Headers = NormalizeHeaders(e.Headers)
 	e.ExcludedModels = NormalizeExcludedModels(e.ExcludedModels)
 	if provider == "meta" {
@@ -790,19 +789,6 @@ func normalizeModelPrefix(prefix string) string {
 		return ""
 	}
 	return trimmed
-}
-
-// NormalizeCodexRequestMode trims and validates the Codex request mode.
-// Empty or unknown values fall back to "responses".
-func NormalizeCodexRequestMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", "responses":
-		return "responses"
-	case "chat":
-		return "chat"
-	default:
-		return "responses"
-	}
 }
 
 // NormalizeHeaders trims header keys and values and removes empty pairs.

@@ -26,7 +26,6 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/codexvideo"
-	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -1605,7 +1604,7 @@ func prepareRequestAfterAuth(ctx context.Context, executor ProviderExecutor, aut
 	if opts.RequestAfterAuthInterceptor == nil {
 		return req, opts, verifyAntigravityRequestCredentialForExecutor(ctx, provider, scrubExec, auth, true)
 	}
-	toFormat := requestToFormat(provider, executor, auth, req, opts)
+	toFormat := requestToFormat(provider, executor, req, opts)
 	resp := opts.RequestAfterAuthInterceptor(ctx, cliproxyexecutor.RequestAfterAuthInterceptRequest{
 		SourceFormat:   opts.SourceFormat,
 		ToFormat:       toFormat,
@@ -1693,12 +1692,7 @@ func prepareRequestAfterAuth(ctx context.Context, executor ProviderExecutor, aut
 	return req, opts, verifyAntigravityRequestCredentialForExecutor(ctx, provider, scrubExec, auth, true)
 }
 
-func requestToFormat(provider string, executor ProviderExecutor, auth *Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) sdktranslator.Format {
-	if auth != nil && auth.Attributes != nil &&
-		strings.EqualFold(strings.TrimSpace(provider), "codex") &&
-		internalconfig.NormalizeCodexRequestMode(auth.Attributes["request_mode"]) == "chat" {
-		return sdktranslator.FormatOpenAI
-	}
+func requestToFormat(provider string, executor ProviderExecutor, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) sdktranslator.Format {
 	resolver, ok := executor.(requestToFormatResolver)
 	if ok && resolver != nil {
 		formatRequestTo := resolver.RequestToFormat(req, opts)

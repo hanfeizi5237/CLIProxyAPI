@@ -1,16 +1,13 @@
 package handlers
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/MoeForge/moego/json"
-	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -89,8 +86,6 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
-	selectedAuth := &requestSelectedAuthCapture{}
-	selectedAuth.install(reqMeta)
 	setReasoningEffortMetadata(reqMeta, entryProtocol, normalizedModel, rawJSON)
 	setServiceTierMetadata(reqMeta, rawJSON)
 	setGenerateMetadata(reqMeta, rawJSON)
@@ -158,9 +153,6 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindExecution, lifecycle.requestID(), responseProtocol, normalizedModel, originalRequestedModel, executedOpts, rawResponseHeaders, responseHeaders, executedOpts.OriginalRequest, executedReq.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	if !decisions && h.shouldRestoreClientVisibleModel(selectedAuth.currentAuthID()) {
-		body = restoreClientVisibleModel(body, modelName)
-	}
 	return body, responseHeaders, nil
 }
 
@@ -192,8 +184,6 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
-	selectedAuth := &requestSelectedAuthCapture{}
-	selectedAuth.install(reqMeta)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	setServiceTierMetadata(reqMeta, rawJSON)
 	setGenerateMetadata(reqMeta, rawJSON)
@@ -256,9 +246,6 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindCountTokens, lifecycle.requestID(), handlerType, normalizedModel, originalRequestedModel, executedOpts, rawResponseHeaders, responseHeaders, executedOpts.OriginalRequest, executedReq.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	if h.shouldRestoreClientVisibleModel(selectedAuth.currentAuthID()) {
-		body = restoreClientVisibleModel(body, modelName)
-	}
 	return body, responseHeaders, nil
 }
 
@@ -331,10 +318,6 @@ func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryPro
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(execCtx, pluginapi.ResponseInterceptKindExecution, lifecycle.requestID(), responseProtocol, modelName, originalRequestedModel, opts, rawResponseHeaders, responseHeaders, opts.OriginalRequest, req.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	selectedAuthID, _ := opts.Metadata[coreexecutor.SelectedAuthMetadataKey].(string)
-	if entryProtocol != sdktranslator.FormatOpenAIDecisions.String() && h.shouldRestoreClientVisibleModel(selectedAuthID) {
-		body = restoreClientVisibleModel(body, modelName)
-	}
 	return body, responseHeaders, nil
 }
 
@@ -375,10 +358,6 @@ func (h *BaseAPIHandler) countWithPluginExecutor(ctx context.Context, handlerTyp
 	responseHeaders := downstreamHeadersFromExecutor(rawResponseHeaders, passthroughHeaders)
 	body, responseHeaders := h.applyResponseInterceptors(ctx, pluginapi.ResponseInterceptKindCountTokens, lifecycle.requestID(), handlerType, modelName, originalRequestedModel, opts, rawResponseHeaders, responseHeaders, opts.OriginalRequest, req.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID, passthroughHeaders)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	selectedAuthID, _ := opts.Metadata[coreexecutor.SelectedAuthMetadataKey].(string)
-	if h.shouldRestoreClientVisibleModel(selectedAuthID) {
-		body = restoreClientVisibleModel(body, modelName)
-	}
 	return body, responseHeaders, nil
 }
 
@@ -563,116 +542,4 @@ func (h *BaseAPIHandler) pluginExecutorHost() PluginExecutorHost {
 		}
 	}
 	return nil
-}
-
-func restoreClientVisibleModel(payload []byte, requestedModel string) []byte {
-	requestedModel = strings.TrimSpace(requestedModel)
-	if requestedModel == "" || len(payload) == 0 {
-		return payload
-	}
-	if patched, ok := restoreClientVisibleModelInSSE(payload, requestedModel); ok {
-		return patched
-	}
-	return restoreClientVisibleModelInJSON(payload, requestedModel)
-}
-
-type requestSelectedAuthCapture struct {
-	mu     sync.Mutex
-	authID string
-}
-
-func (c *requestSelectedAuthCapture) install(meta map[string]any) {
-	if c == nil || meta == nil {
-		return
-	}
-	previous, _ := meta[coreexecutor.SelectedAuthCallbackMetadataKey].(func(string))
-	meta[coreexecutor.SelectedAuthCallbackMetadataKey] = func(authID string) {
-		c.mu.Lock()
-		c.authID = strings.TrimSpace(authID)
-		c.mu.Unlock()
-		if previous != nil {
-			previous(authID)
-		}
-	}
-}
-
-func (c *requestSelectedAuthCapture) currentAuthID() string {
-	if c == nil {
-		return ""
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.authID
-}
-
-func (h *BaseAPIHandler) shouldRestoreClientVisibleModel(authID string) bool {
-	if h == nil || h.AuthManager == nil {
-		return false
-	}
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return false
-	}
-	auth, ok := h.AuthManager.GetByID(authID)
-	return ok && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")
-}
-
-func restoreClientVisibleModelInSSE(payload []byte, requestedModel string) ([]byte, bool) {
-	lines := bytes.Split(payload, []byte("\n"))
-	changed := false
-	seenData := false
-	for i, line := range lines {
-		trimmed := bytes.TrimSpace(line)
-		if !bytes.HasPrefix(trimmed, []byte("data:")) {
-			continue
-		}
-		seenData = true
-		data := bytes.TrimSpace(trimmed[len("data:"):])
-		if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
-			continue
-		}
-		patched := restoreClientVisibleModelInJSON(data, requestedModel)
-		if bytes.Equal(patched, data) {
-			continue
-		}
-		lines[i] = append([]byte("data: "), patched...)
-		changed = true
-	}
-	if !seenData {
-		return payload, false
-	}
-	if !changed {
-		return payload, true
-	}
-	return bytes.Join(lines, []byte("\n")), true
-}
-
-func restoreClientVisibleModelInJSON(payload []byte, requestedModel string) []byte {
-	if !json.Valid(bytes.TrimSpace(payload)) {
-		return payload
-	}
-	doc := ojson.NewDoc(payload)
-	changed := false
-	for _, path := range clientVisibleModelPaths() {
-		if !doc.Get(path).Exists() {
-			continue
-		}
-		if errSet := doc.Set(path, requestedModel); errSet == nil {
-			changed = true
-		}
-	}
-	if !changed {
-		return payload
-	}
-	return doc.Bytes()
-}
-
-func clientVisibleModelPaths() []string {
-	return []string{
-		"model",
-		"response.model",
-		"message.model",
-		"modelVersion",
-		"response.modelVersion",
-	}
 }

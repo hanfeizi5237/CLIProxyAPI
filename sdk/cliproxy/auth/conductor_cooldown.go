@@ -2517,7 +2517,6 @@ func rejectsAccessToken(result Result) bool {
 
 func applyCredentialResult(ctx context.Context, auth *Auth, result Result, modelKey string, now time.Time, responseHeaders http.Header, policy CredentialResultPolicy, rejectsToken bool, currentSeq func() uint64) credentialResultEffect {
 	var effect credentialResultEffect
-	visibleResultModel := strings.TrimSpace(result.Model)
 	result.Model = modelKey
 	if policy.FeedbackStale(auth, result, nil) {
 		return effect
@@ -2531,7 +2530,6 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 	}
 	hadAccountRetry := auth.credentialRetryAfter.After(now)
 	result.CredentialScope = policy.CredentialScopedFailure(auth.Provider, result.Error, result.CredentialScope)
-	ignoreVisibleAliasModelFailure := shouldIgnoreVisibleAliasModelFailure(auth, visibleResultModel, modelKey, result.Error)
 
 	// retainModelCooldown pins a still-live model cooldown against a success
 	// from an execution dispatched before that cooldown was recorded. Such a
@@ -2621,7 +2619,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 				// A disabled credential (operator action or terminal TOS) is
 				// terminal until explicitly re-enabled; a late failure must not
 				// overwrite its disabled state or arm a new cooldown.
-			} else if !shouldSkipCredentialCooldown(result.Error) && !ignoreVisibleAliasModelFailure {
+			} else if !shouldSkipCredentialCooldown(result.Error) {
 				disableCooling := policy.DisableCooling
 				if result.Error != nil && result.Error.Code == ErrorCodeForceCooldown {
 					disableCooling = false
@@ -3951,7 +3949,6 @@ func clearAggregatedAvailability(auth *Auth) {
 		return
 	}
 	auth.Unavailable = false
-	auth.AuthWideUnavailable = false
 	auth.NextRetryAfter = time.Time{}
 	applyCooldownFields(&auth.Quota, QuotaState{})
 }
@@ -4057,7 +4054,6 @@ func clearAuthStateOnSuccess(auth *Auth, now time.Time) {
 	clearTOSViolationMetadata(auth)
 	clearClaudeAccountOnHoldMetadata(auth)
 	auth.Unavailable = false
-	auth.AuthWideUnavailable = false
 	auth.Status = StatusActive
 	auth.StatusMessage = ""
 	applyCooldownFields(&auth.Quota, QuotaState{})
@@ -5507,30 +5503,6 @@ func isRequestScopedNotFoundResultError(err *Error) bool {
 	return clienterror.IsItemNotPersisted(err.Message)
 }
 
-func shouldIgnoreVisibleAliasModelFailure(auth *Auth, resultModel, normalizedModel string, err *Error) bool {
-	if auth == nil || err == nil {
-		return false
-	}
-	kind, _ := auth.AccountInfo()
-	if !strings.EqualFold(strings.TrimSpace(kind), "api_key") {
-		return false
-	}
-	resultKey := canonicalModelKey(resultModel)
-	normalizedKey := canonicalModelKey(normalizedModel)
-	if resultKey == "" || normalizedKey == "" || strings.EqualFold(resultKey, normalizedKey) {
-		return false
-	}
-	if statusCodeFromResult(err) != http.StatusNotFound {
-		return false
-	}
-	message := strings.ToLower(strings.TrimSpace(err.Message))
-	resultKey = strings.ToLower(resultKey)
-	normalizedKey = strings.ToLower(normalizedKey)
-	return strings.Contains(message, "not found") &&
-		strings.Contains(message, resultKey) &&
-		!strings.Contains(message, normalizedKey)
-}
-
 func isRequestScopedResultError(err *Error) bool {
 	if err == nil {
 		return false
@@ -5902,7 +5874,6 @@ func applyAuthFailureWithPolicy(auth *Auth, resultErr *Error, retryAfter *time.D
 		}
 	}()
 	auth.Unavailable = true
-	auth.AuthWideUnavailable = true
 	auth.Status = StatusError
 	auth.UpdatedAt = now
 	if resultErr != nil {

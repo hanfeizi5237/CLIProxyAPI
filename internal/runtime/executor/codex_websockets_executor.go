@@ -148,9 +148,6 @@ func codexShouldUseWebsockets(ctx context.Context, auth *cliproxyauth.Auth, opts
 	if isCodexOpenAIImageRequest(opts) {
 		return false
 	}
-	if codexAuthRequestMode(auth) == "chat" {
-		return false
-	}
 	if cliproxyexecutor.DownstreamWebsocket(ctx) {
 		return codexWebsocketsEnabled(auth)
 	}
@@ -158,9 +155,6 @@ func codexShouldUseWebsockets(ctx context.Context, auth *cliproxyauth.Auth, opts
 }
 
 func codexWebsocketsEnabled(auth *cliproxyauth.Auth) bool {
-	if codexAuthRequestMode(auth) == "chat" {
-		return false
-	}
 	return codexAuthBoolFlag(auth, "websockets")
 }
 
@@ -171,21 +165,6 @@ func codexHTTPToWebsocketsEnabled(auth *cliproxyauth.Auth) bool {
 func codexAuthBoolFlag(auth *cliproxyauth.Auth, key string) bool {
 	enabled, _ := auth.BoolOption(key)
 	return enabled
-}
-
-func codexAuthRequestMode(auth *cliproxyauth.Auth) string {
-	if auth == nil {
-		return "responses"
-	}
-	if raw := strings.TrimSpace(auth.Attributes["request_mode"]); raw != "" {
-		return config.NormalizeCodexRequestMode(raw)
-	}
-	if len(auth.Metadata) > 0 {
-		if raw, ok := auth.Metadata["request_mode"].(string); ok && strings.TrimSpace(raw) != "" {
-			return config.NormalizeCodexRequestMode(raw)
-		}
-	}
-	return "responses"
 }
 
 func shouldFallbackCodexHTTPOnDialFailure(respHS *http.Response) bool {

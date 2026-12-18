@@ -151,9 +151,6 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	if opts.Alt == "responses/compact" {
 		return e.executeCompact(ctx, auth, req, opts)
 	}
-	if e.codexRequestMode(auth) == "chat" {
-		return e.executeChatMode(ctx, auth, req, opts)
-	}
 	if isCodexOpenAIImageRequest(opts) {
 		if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
 			return resp, compactionExpandError(errExpand)
@@ -526,9 +523,6 @@ func (e *CodexExecutor) executeCodexResponsesCompactionStream(ctx context.Contex
 }
 
 func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
-	if e.codexRequestMode(auth) == "chat" {
-		return resp, statusErr{code: http.StatusBadRequest, msg: "request-mode=chat does not support /responses/compact upstream routing"}
-	}
 	if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
 		return resp, compactionExpandError(errExpand)
 	}

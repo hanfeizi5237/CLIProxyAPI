@@ -44,21 +44,10 @@ func ApplyClaudeOptions(ck config.ClaudeKey, attrs map[string]string, metadata m
 
 // ApplyCodexOptions adds the executor options for a configured Codex key.
 func ApplyCodexOptions(provider string, entry config.CodexKey, attrs map[string]string) {
-	mode := "responses"
-	if provider == "codex" {
-		mode = internalconfig.NormalizeCodexRequestMode(entry.RequestMode)
-		if mode == "chat" {
-			attrs["request_mode"] = mode
-		} else {
-			delete(attrs, "request_mode")
-		}
-	}
-	if entry.Websockets && mode != "chat" {
+	if entry.Websockets {
 		attrs["websockets"] = "true"
-	} else if mode == "chat" {
-		delete(attrs, "websockets")
 	}
-	if provider == "codex" && entry.HTTPToWebsockets && mode != "chat" {
+	if provider == "codex" && entry.HTTPToWebsockets {
 		attrs[auth.AttributeHTTPToWebsockets] = "true"
 	}
 	if provider == "codex" && entry.AlphaSearch {

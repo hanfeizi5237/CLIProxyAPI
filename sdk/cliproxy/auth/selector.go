@@ -1236,21 +1236,6 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 			return true, blockReasonOther, time.Time{}
 		}
 	}
-	if auth.AuthWideUnavailable && auth.Unavailable {
-		next := auth.NextRetryAfter
-		if !auth.credentialRetryAfter.IsZero() {
-			next = auth.credentialRetryAfter
-		}
-		if auth.Quota.Reason == "credential_quota" && !auth.Quota.NextRecoverAt.IsZero() && auth.Quota.NextRecoverAt.After(now) {
-			next = auth.Quota.NextRecoverAt
-		}
-		if next.After(now) {
-			if auth.Quota.Exceeded {
-				return true, blockReasonCooldown, next
-			}
-			return true, blockReasonOther, next
-		}
-	}
 	if authForce := effectiveAuthForceUntil(auth); authForce.After(now) && auth.NextRetryAfter.After(now) {
 		next := authForce
 		if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(next) {

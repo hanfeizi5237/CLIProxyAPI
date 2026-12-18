@@ -371,7 +371,7 @@ func TestPrepareRequestAfterAuth_OverridesPath_Issue6196(t *testing.T) {
 		},
 	}
 
-	finalReq, finalOpts, err := prepareRequestAfterAuth(context.Background(), nil, nil, "openai", req, opts, "gpt-5.6-luna")
+	finalReq, finalOpts, err := prepareRequestAfterAuth(context.Background(), nil, nil, "openai-compatibility", req, opts, "gpt-image-2.5")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

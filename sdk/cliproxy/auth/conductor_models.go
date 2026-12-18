@@ -299,14 +299,7 @@ func (m *Manager) selectionModelForAuth(auth *Auth, routeModel string) string {
 	if strings.TrimSpace(requestedModel) == "" {
 		requestedModel = strings.TrimSpace(routeModel)
 	}
-	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel); len(pool) > 1 {
-		return requestedModel
-	}
 	resolvedModel := m.applyOAuthModelAlias(auth, requestedModel)
-	if strings.TrimSpace(resolvedModel) == "" {
-		resolvedModel = requestedModel
-	}
-	resolvedModel = m.applyAPIKeyModelAlias(auth, resolvedModel)
 	if strings.TrimSpace(resolvedModel) == "" {
 		resolvedModel = requestedModel
 	}
